@@ -1398,18 +1398,120 @@ select:focus-visible {
 }
 
 /* Toast */
-.toast {
+.toast-stack {
   position: fixed;
   right: var(--sp-5);
   bottom: var(--sp-5);
-  z-index: 60;
-  padding: var(--sp-3) var(--sp-4);
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: min(380px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
   border: 1px solid var(--border-strong);
+  border-left: 3px solid #60a5fa;
   border-radius: var(--r-md);
-  background: var(--bg-elevated);
+  background: rgba(24, 24, 27, 0.96);
+  backdrop-filter: blur(8px);
   color: var(--text-primary);
-  font-size: var(--fs-sm);
-  animation: popIn var(--dur-base) var(--ease-out);
+  font-size: 12px;
+  line-height: 1.4;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
+  animation: toastSlideIn 0.22s var(--ease-out);
+  transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.toast-clickable {
+  cursor: pointer;
+}
+
+.toast-clickable:hover {
+  transform: translateY(-1px);
+  background: rgba(34, 34, 42, 0.98);
+}
+
+.toast-mcp {
+  border-left-color: #c084fc;
+}
+
+.toast-success {
+  border-left-color: #4ade80;
+}
+
+.toast-warn {
+  border-left-color: #fbbf24;
+}
+
+.toast-info {
+  border-left-color: #60a5fa;
+}
+
+.toast-close {
+  border: 0;
+  background: transparent;
+  color: #71717a;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.toast-close:hover {
+  color: #e4e4e7;
+}
+
+@keyframes toastSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: #86efac;
+  background: rgba(20, 83, 45, 0.35);
+  border: 1px solid rgba(74, 222, 128, 0.28);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #4ade80;
+  box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.65);
+  animation: livePulse 2s ease-out infinite;
+}
+
+@keyframes livePulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.65);
+  }
+  70% {
+    box-shadow: 0 0 0 6px rgba(74, 222, 128, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(74, 222, 128, 0);
+  }
 }
 
 .empty-state {

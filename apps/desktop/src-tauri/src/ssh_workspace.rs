@@ -77,6 +77,12 @@ pub struct SshActivityEntry {
     pub target: String,
     #[serde(default)]
     pub project: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub commit_oid: String,
+    #[serde(default)]
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -312,6 +318,24 @@ fn ensure_askpass_script() -> Result<std::path::PathBuf, String> {
     }
 }
 
+#[cfg(unix)]
+fn control_socket_path(profile: &SshProfile) -> Option<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join("meigit-ssh");
+    std::fs::create_dir_all(&dir).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let key = format!("{}@{}:{}", profile.user.trim(), profile.host.trim(), profile.port);
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in key.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    Some(dir.join(format!("c-{hash:016x}")))
+}
+
 fn build_ssh_cmd(profile: &SshProfile, remote_cmd: &str) -> Result<Command, String> {
     let mut cmd = Command::new("ssh");
     #[cfg(windows)]
@@ -336,6 +360,16 @@ fn build_ssh_cmd(profile: &SshProfile, remote_cmd: &str) -> Result<Command, Stri
         cmd.arg("-o").arg("PubkeyAuthentication=no");
     } else {
         cmd.arg("-o").arg("BatchMode=yes");
+    }
+
+    #[cfg(unix)]
+    if let Some(sock) = control_socket_path(profile) {
+        cmd.arg("-o")
+            .arg("ControlMaster=auto")
+            .arg("-o")
+            .arg(format!("ControlPath={}", sock.display()))
+            .arg("-o")
+            .arg("ControlPersist=120");
     }
 
     cmd.arg("-o")
@@ -535,15 +569,40 @@ pub fn ssh_read_file(
     Ok(res.stdout)
 }
 
+pub fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars).collect();
+    out.push_str("\n… (đã cắt bớt)");
+    out
+}
+
 pub fn ssh_write_file(
     profile: &SshProfile,
     project_path: &str,
     rel_path: &str,
     content: &str,
 ) -> Result<(), String> {
+    let _ = ssh_write_file_with_source(profile, project_path, rel_path, content, "app")?;
+    Ok(())
+}
+
+pub fn ssh_write_file_with_source(
+    profile: &SshProfile,
+    project_path: &str,
+    rel_path: &str,
+    content: &str,
+    source: &str,
+) -> Result<String, String> {
     let norm = validate_rel_path(rel_path)?;
     let full = format!("{}/{}", project_path.trim_end_matches('/'), norm);
     let qfull = shell_quote(&full);
+    let chk = run_ssh(profile, &format!("test -f {qfull} && echo 1 || echo 0")).ok();
+    let existed = chk
+        .as_ref()
+        .map(|r| r.stdout.trim() == "1")
+        .unwrap_or(true);
     let parent = Path::new(&full)
         .parent()
         .map(|p| p.to_string_lossy().to_string())
@@ -551,8 +610,22 @@ pub fn ssh_write_file(
     let qparent = shell_quote(&parent);
     let script = format!("mkdir -p {qparent} && cat > {qfull}");
     run_ssh_stdin(profile, &script, content.as_bytes())?;
-    let _ = append_activity(profile, project_path, "save", &norm);
-    Ok(())
+    let action = if existed { "save" } else { "add" };
+    let msg = if source == "mcp" {
+        format!("[MCP] {action}: {norm}")
+    } else {
+        format!("{action}: {norm}")
+    };
+    let oid = ssh_git_commit_file(profile, project_path, &norm, &msg).unwrap_or_default();
+    let lines = content.lines().count();
+    let bytes = content.len();
+    let detail = if source == "mcp" {
+        format!("MCP {} tệp `{norm}` ({lines} dòng, {bytes} bytes)", if existed { "cập nhật" } else { "tạo mới" })
+    } else {
+        String::new()
+    };
+    let _ = append_activity_full(profile, project_path, action, &norm, &detail, &oid, source);
+    Ok(oid)
 }
 
 pub fn ssh_git_status(
@@ -778,29 +851,71 @@ fn actor_name(profile: &SshProfile) -> String {
         .to_string()
 }
 
+pub fn append_global_mcp_activity(
+    profile: &SshProfile,
+    action: &str,
+    target: &str,
+    detail: &str,
+) -> Result<(), String> {
+    let entry = SshActivityEntry {
+        ts: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        actor: actor_name(profile),
+        action: action.to_string(),
+        target: target.to_string(),
+        project: "VPS".to_string(),
+        detail: truncate_chars(detail, 4500),
+        commit_oid: String::new(),
+        source: "mcp".to_string(),
+    };
+    let line = format!(
+        "{}\n",
+        serde_json::to_string(&entry).map_err(|e| e.to_string())?
+    );
+    run_ssh_stdin(profile, "cat >> ~/.meigit-mcp.jsonl", line.as_bytes())
+}
+
+pub fn append_activity_full(
+    profile: &SshProfile,
+    project_path: &str,
+    action: &str,
+    target: &str,
+    detail: &str,
+    commit_oid: &str,
+    source: &str,
+) -> Result<(), String> {
+    let pp = project_path.trim();
+    if pp.is_empty() {
+        return append_global_mcp_activity(profile, action, target, detail);
+    }
+    let entry = SshActivityEntry {
+        ts: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        actor: actor_name(profile),
+        action: action.to_string(),
+        target: target.to_string(),
+        project: Path::new(pp)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| pp.to_string()),
+        detail: truncate_chars(detail, 4500),
+        commit_oid: commit_oid.trim().to_string(),
+        source: source.trim().to_string(),
+    };
+    let line = format!(
+        "{}\n",
+        serde_json::to_string(&entry).map_err(|e| e.to_string())?
+    );
+    let qp = shell_quote(pp);
+    let script = format!("mkdir -p {qp}/.meigit-backups && cat >> {qp}/.meigit-backups/activity.jsonl");
+    run_ssh_stdin(profile, &script, line.as_bytes())
+}
+
 pub fn append_activity(
     profile: &SshProfile,
     project_path: &str,
     action: &str,
     target: &str,
 ) -> Result<(), String> {
-    let entry = SshActivityEntry {
-        ts: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        actor: actor_name(profile),
-        action: action.to_string(),
-        target: target.to_string(),
-        project: Path::new(project_path.trim())
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| project_path.trim().to_string()),
-    };
-    let line = format!(
-        "{}\n",
-        serde_json::to_string(&entry).map_err(|e| e.to_string())?
-    );
-    let qp = shell_quote(project_path.trim());
-    let script = format!("mkdir -p {qp}/.meigit-backups && cat >> {qp}/.meigit-backups/activity.jsonl");
-    run_ssh_stdin(profile, &script, line.as_bytes())
+    append_activity_full(profile, project_path, action, target, "", "", "")
 }
 
 pub fn ssh_activity_list(
@@ -916,8 +1031,9 @@ pub fn ssh_write_file_checked(
         &format!("stat -c '%Y' {qfull} 2>/dev/null || date -r {qfull} '+%s' 2>/dev/null || echo '0'"),
     )?;
     let action = if existed { "save" } else { "add" };
-    let _ = append_activity(profile, project_path, action, &norm);
-    let _ = ssh_git_commit_file(profile, project_path, &norm, &format!("{action}: {norm}"));
+    let oid = ssh_git_commit_file(profile, project_path, &norm, &format!("{action}: {norm}"))
+        .unwrap_or_default();
+    let _ = append_activity_full(profile, project_path, action, &norm, "", &oid, "app");
     Ok(SshWriteResult {
         ok: true,
         conflict: false,
@@ -1316,10 +1432,13 @@ pub fn ssh_history_all(
     profile: &SshProfile,
     project_paths: &[String],
 ) -> Result<Vec<SshActivityEntry>, String> {
-    if project_paths.is_empty() {
-        return Ok(Vec::new());
-    }
     let mut parts = Vec::new();
+    parts.push(
+        "if [ -f ~/.meigit-mcp.jsonl ]; then \
+           tail -n 100 ~/.meigit-mcp.jsonl | awk '{ print \"VPS\\t\" $0 }'; \
+         fi"
+        .to_string(),
+    );
     for p in project_paths {
         let qp = shell_quote(p.trim());
         let name = Path::new(p.trim())
@@ -1329,7 +1448,7 @@ pub fn ssh_history_all(
         let qn = shell_quote(&name);
         parts.push(format!(
             "if [ -f {qp}/.meigit-backups/activity.jsonl ]; then \
-               tail -n 60 {qp}/.meigit-backups/activity.jsonl | awk -v p={qn} '{{ print p \"\\t\" $0 }}'; \
+               tail -n 80 {qp}/.meigit-backups/activity.jsonl | awk -v p={qn} '{{ print p \"\\t\" $0 }}'; \
              fi"
         ));
     }
@@ -1350,7 +1469,7 @@ pub fn ssh_history_all(
         }
     }
     out.sort_by(|a, b| b.ts.cmp(&a.ts));
-    out.truncate(200);
+    out.truncate(250);
     Ok(out)
 }
 
@@ -1423,21 +1542,24 @@ pub fn ssh_git_commit_file(
     project_path: &str,
     rel_path: &str,
     message: &str,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let norm = validate_rel_path(rel_path)?;
     let qp = shell_quote(project_path.trim());
     let qf = shell_quote(&norm);
     let qm = shell_quote(message.trim());
     let env = git_author_env(profile);
     let script = format!(
-        "cd {qp} && [ -d .git ] || exit 0 && \
+        "cd {qp} && [ -d .git ] || exit 0; \
          git add -- {qf} && \
          if ! git diff --cached --quiet -- {qf}; then \
-           {env} git commit -m {qm} -- {qf} >/dev/null; \
+           {env} git commit -m {qm} -- {qf} >/dev/null && git rev-parse --short HEAD; \
          fi"
     );
-    let _ = run_ssh(profile, &script)?;
-    Ok(())
+    let res = run_ssh(profile, &script)?;
+    if res.exit_code != 0 {
+        return Ok(String::new());
+    }
+    Ok(res.stdout.trim().to_string())
 }
 
 pub fn ssh_git_commit_all(
@@ -1470,7 +1592,15 @@ pub fn ssh_git_commit_all(
     if out == "NOTHING_TO_COMMIT" {
         return Err("Không có thay đổi nào để commit.".into());
     }
-    let _ = append_activity(profile, project_path, "commit", &format!("{out}: {msg}"));
+    let _ = append_activity_full(
+        profile,
+        project_path,
+        "commit",
+        &format!("{out}: {msg}"),
+        msg,
+        &out,
+        "app",
+    );
     let _ = send_webhook_if_enabled(profile, project_path, &format!("Commit `{out}`: {msg}"));
     Ok(out)
 }
@@ -1638,7 +1768,7 @@ pub fn ssh_git_revert_commit(
             res.stderr.trim().to_string()
         });
     }
-    let _ = append_activity(profile, project_path, "revert", &v_oid);
+    let _ = append_activity_full(profile, project_path, "revert", &v_oid, "", &v_oid, "app");
     Ok(())
 }
 
@@ -1663,7 +1793,15 @@ pub fn ssh_git_restore_file_at(
     if res.exit_code != 0 {
         return Err(res.stderr.trim().to_string());
     }
-    let _ = append_activity(profile, project_path, "restore-file", &format!("{norm} @{}", &v_oid[..v_oid.len().min(7)]));
+    let _ = append_activity_full(
+        profile,
+        project_path,
+        "restore-file",
+        &format!("{norm} @{}", &v_oid[..v_oid.len().min(7)]),
+        "",
+        &v_oid,
+        "app",
+    );
     Ok(())
 }
 

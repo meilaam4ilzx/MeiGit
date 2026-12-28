@@ -45,7 +45,10 @@ export function App() {
   const [remember, setRemember] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  type ToastKind = "info" | "mcp" | "success" | "warn";
+  type ToastItem = { id: number; msg: string; kind: ToastKind; onClick?: () => void };
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastIdRef = useRef(0);
   const [sshProfile, setSshProfile] = useState<SshProfile>({
     host: "",
     port: 22,
@@ -57,11 +60,16 @@ export function App() {
   const [sshProjects, setSshProjects] = useState<SshProjectEntry[]>([]);
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
 
-  const showToast = (msg: string) => {
-    setToast(msg);
+  const dismissToast = (id: number) => {
+    setToasts((curr) => curr.filter((t) => t.id !== id));
+  };
+
+  const showToast = (msg: string, kind: ToastKind = "info", onClick?: () => void) => {
+    const id = ++toastIdRef.current;
+    setToasts((curr) => [...curr.slice(-4), { id, msg, kind, onClick }]);
     window.setTimeout(() => {
-      setToast((curr) => (curr === msg ? null : curr));
-    }, 3500);
+      dismissToast(id);
+    }, kind === "mcp" || kind === "warn" ? 5500 : 3800);
   };
 
   useEffect(() => {
@@ -158,13 +166,18 @@ export function App() {
             setStep("target");
             setScreen("connect");
           }}
-          onRefreshProjects={async () => {
+          onRefreshProjects={async (silent = false) => {
             try {
               const list = await bridge.sshConnectAndList(sshProfile);
-              setSshProjects(list);
-              showToast(`${list.length} thư mục`);
+              setSshProjects((prev) => {
+                const same =
+                  prev.length === list.length &&
+                  prev.every((p, i) => p.path === list[i].path && p.is_git === list[i].is_git && p.runnable === list[i].runnable && p.start_hint === list[i].start_hint);
+                return same ? prev : list;
+              });
+              if (!silent) showToast(`${list.length} thư mục`, "success");
             } catch (err) {
-              showToast(String(err));
+              if (!silent) showToast(String(err), "warn");
             }
           }}
           showToast={showToast}
@@ -297,9 +310,32 @@ export function App() {
         </div>
       )}
 
-      {toast && (
-        <div class="toast" role="status">
-          {toast}
+      {toasts.length > 0 && (
+        <div class="toast-stack" role="status" aria-live="polite">
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              class={`toast toast-${t.kind} ${t.onClick ? "toast-clickable" : ""}`}
+              onClick={() => {
+                if (t.onClick) {
+                  t.onClick();
+                  dismissToast(t.id);
+                }
+              }}
+            >
+              <span style={{ wordBreak: "break-word" }}>{t.msg}</span>
+              <button
+                class="toast-close"
+                aria-label="Đóng"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  dismissToast(t.id);
+                }}
+              >
+                ×
+              </button>
+            </div>
+          ))}
         </div>
       )}
     </>

@@ -120,17 +120,74 @@ fn call_tool(name: &str, args: &Value) -> Result<String, String> {
     let mut profile = load_profile()?;
     profile.display_name = Some("AI (via MCP)".to_string());
     match name {
-        "vps_list_projects" => {
-            let list = ssh_workspace::ssh_list_projects(&profile)?;
-            serde_json::to_string_pretty(&list).map_err(|e| e.to_string())
-        }
+        "vps_list_projects" => match ssh_workspace::ssh_list_projects(&profile) {
+            Ok(list) => {
+                let names: Vec<String> = list.iter().map(|p| p.name.clone()).collect();
+                let detail = format!(
+                    "MCP liệt kê {} thư mục dự án:\n{}",
+                    list.len(),
+                    names.join("\n")
+                );
+                let _ = ssh_workspace::append_global_mcp_activity(
+                    &profile,
+                    "mcp-projects",
+                    &format!("list_projects ({})", list.len()),
+                    &detail,
+                );
+                serde_json::to_string_pretty(&list).map_err(|e| e.to_string())
+            }
+            Err(e) => {
+                let _ = ssh_workspace::append_global_mcp_activity(
+                    &profile,
+                    "mcp-error",
+                    "list_projects",
+                    &format!("Lỗi vps_list_projects:\n{e}"),
+                );
+                Err(e)
+            }
+        },
         "vps_list_files" => {
             let project_path = args
                 .get("project_path")
                 .and_then(Value::as_str)
                 .ok_or("Thiếu tham số project_path")?;
-            let files = ssh_workspace::ssh_list_files(&profile, project_path)?;
-            serde_json::to_string_pretty(&files).map_err(|e| e.to_string())
+            match ssh_workspace::ssh_list_files(&profile, project_path) {
+                Ok(files) => {
+                    let preview: Vec<&str> = files.iter().take(40).map(|s| s.as_str()).collect();
+                    let extra = if files.len() > 40 {
+                        format!("\n… (+{} tệp khác)", files.len() - 40)
+                    } else {
+                        String::new()
+                    };
+                    let detail = format!(
+                        "MCP liệt kê {} tệp trong {project_path}:\n{}{extra}",
+                        files.len(),
+                        preview.join("\n")
+                    );
+                    let _ = ssh_workspace::append_activity_full(
+                        &profile,
+                        project_path,
+                        "mcp-list",
+                        &format!("list_files ({})", files.len()),
+                        &detail,
+                        "",
+                        "mcp",
+                    );
+                    serde_json::to_string_pretty(&files).map_err(|e| e.to_string())
+                }
+                Err(e) => {
+                    let _ = ssh_workspace::append_activity_full(
+                        &profile,
+                        project_path,
+                        "mcp-error",
+                        "list_files",
+                        &format!("Lỗi vps_list_files:\n{e}"),
+                        "",
+                        "mcp",
+                    );
+                    Err(e)
+                }
+            }
         }
         "vps_read_file" => {
             let project_path = args
@@ -141,7 +198,38 @@ fn call_tool(name: &str, args: &Value) -> Result<String, String> {
                 .get("rel_path")
                 .and_then(Value::as_str)
                 .ok_or("Thiếu tham số rel_path")?;
-            ssh_workspace::ssh_read_file(&profile, project_path, rel_path)
+            match ssh_workspace::ssh_read_file(&profile, project_path, rel_path) {
+                Ok(content) => {
+                    let lines = content.lines().count();
+                    let bytes = content.len();
+                    let snippet = ssh_workspace::truncate_chars(&content, 800);
+                    let detail = format!(
+                        "MCP đọc `{rel_path}` ({lines} dòng, {bytes} bytes)\n\n--- preview ---\n{snippet}"
+                    );
+                    let _ = ssh_workspace::append_activity_full(
+                        &profile,
+                        project_path,
+                        "mcp-read",
+                        rel_path,
+                        &detail,
+                        "",
+                        "mcp",
+                    );
+                    Ok(content)
+                }
+                Err(e) => {
+                    let _ = ssh_workspace::append_activity_full(
+                        &profile,
+                        project_path,
+                        "mcp-error",
+                        rel_path,
+                        &format!("Lỗi vps_read_file `{rel_path}`:\n{e}"),
+                        "",
+                        "mcp",
+                    );
+                    Err(e)
+                }
+            }
         }
         "vps_write_file" => {
             let project_path = args
@@ -156,8 +244,33 @@ fn call_tool(name: &str, args: &Value) -> Result<String, String> {
                 .get("content")
                 .and_then(Value::as_str)
                 .ok_or("Thiếu tham số content")?;
-            ssh_workspace::ssh_write_file(&profile, project_path, rel_path, content)?;
-            Ok(format!("Đã ghi thành công {rel_path} vào {project_path} trên VPS."))
+            match ssh_workspace::ssh_write_file_with_source(
+                &profile,
+                project_path,
+                rel_path,
+                content,
+                "mcp",
+            ) {
+                Ok(oid) => {
+                    if oid.is_empty() {
+                        Ok(format!("Đã ghi thành công {rel_path} vào {project_path} trên VPS."))
+                    } else {
+                        Ok(format!("Đã ghi thành công {rel_path} vào {project_path} trên VPS (commit {oid})."))
+                    }
+                }
+                Err(e) => {
+                    let _ = ssh_workspace::append_activity_full(
+                        &profile,
+                        project_path,
+                        "mcp-error",
+                        rel_path,
+                        &format!("Lỗi vps_write_file `{rel_path}`:\n{e}"),
+                        "",
+                        "mcp",
+                    );
+                    Err(e)
+                }
+            }
         }
         "vps_run_command" => {
             let project_path = args
@@ -168,8 +281,50 @@ fn call_tool(name: &str, args: &Value) -> Result<String, String> {
                 .get("command")
                 .and_then(Value::as_str)
                 .ok_or("Thiếu tham số command")?;
-            let res = ssh_workspace::ssh_run_command(&profile, project_path, command)?;
-            serde_json::to_string_pretty(&res).map_err(|e| e.to_string())
+            let cmd_one_line: String = command
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(140)
+                .collect();
+            match ssh_workspace::ssh_run_command(&profile, project_path, command) {
+                Ok(res) => {
+                    let mut detail = format!("$ {command}\nexit_code: {}\n", res.exit_code);
+                    if !res.stdout.trim().is_empty() {
+                        detail.push_str("\n--- stdout ---\n");
+                        detail.push_str(&ssh_workspace::truncate_chars(res.stdout.trim_end(), 2400));
+                        detail.push('\n');
+                    }
+                    if !res.stderr.trim().is_empty() {
+                        detail.push_str("\n--- stderr ---\n");
+                        detail.push_str(&ssh_workspace::truncate_chars(res.stderr.trim_end(), 1400));
+                        detail.push('\n');
+                    }
+                    let _ = ssh_workspace::append_activity_full(
+                        &profile,
+                        project_path,
+                        "mcp-cmd",
+                        &cmd_one_line,
+                        &detail,
+                        "",
+                        "mcp",
+                    );
+                    serde_json::to_string_pretty(&res).map_err(|e| e.to_string())
+                }
+                Err(e) => {
+                    let _ = ssh_workspace::append_activity_full(
+                        &profile,
+                        project_path,
+                        "mcp-error",
+                        &cmd_one_line,
+                        &format!("$ {command}\nLỗi SSH:\n{e}"),
+                        "",
+                        "mcp",
+                    );
+                    Err(e)
+                }
+            }
         }
         other => Err(format!("Tool không tồn tại: {other}")),
     }

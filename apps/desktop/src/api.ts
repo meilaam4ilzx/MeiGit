@@ -69,6 +69,9 @@ export interface SshActivityEntry {
   action: string;
   target: string;
   project?: string;
+  detail?: string;
+  commit_oid?: string;
+  source?: string;
 }
 
 export interface SshFileWithMtime {

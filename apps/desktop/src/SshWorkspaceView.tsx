@@ -28,8 +28,8 @@ interface Props {
   profile: SshProfile;
   projects: SshProjectEntry[];
   onDisconnect: () => void;
-  onRefreshProjects: () => Promise<void>;
-  showToast: (msg: string) => void;
+  onRefreshProjects: (silent?: boolean) => Promise<void>;
+  showToast: (msg: string, kind?: "info" | "mcp" | "success" | "warn", onClick?: () => void) => void;
 }
 
 interface OpenTab {
@@ -225,7 +225,11 @@ export function SshWorkspaceView({
   const [homeTab, setHomeTab] = useState<"workspace" | "members" | "history">("workspace");
   const [memberLogins, setMemberLogins] = useState<SshMemberLogin[]>([]);
   const [historyAll, setHistoryAll] = useState<SshActivityEntry[]>([]);
-  const [historyFilter, setHistoryFilter] = useState<"all" | "add" | "save" | "delete" | "backup">("all");
+  const [historyFilter, setHistoryFilter] = useState<"all" | "mcp" | "add" | "save" | "delete" | "backup">("all");
+  const [selectedHistory, setSelectedHistory] = useState<SshActivityEntry | null>(null);
+  const [historyCommitDetail, setHistoryCommitDetail] = useState<SshCommitDetail | null>(null);
+  const [historyFileDiff, setHistoryFileDiff] = useState<string | null>(null);
+  const [historyDetailLoading, setHistoryDetailLoading] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<SshSearchHit[]>([]);
@@ -262,6 +266,59 @@ export function SshWorkspaceView({
 
   const myActor = (profile.display_name || profile.user).trim();
 
+  // Refs for smooth, jitter-free auto-reload and change-detection toasts
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
+  const selectedProjectRef = useRef(selectedProject);
+  selectedProjectRef.current = selectedProject;
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const activePathRef = useRef(activePath);
+  activePathRef.current = activePath;
+  const fileHistoryFilterRef = useRef(fileHistoryFilter);
+  fileHistoryFilterRef.current = fileHistoryFilter;
+  const onRefreshProjectsRef = useRef(onRefreshProjects);
+  onRefreshProjectsRef.current = onRefreshProjects;
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+  const myActorRef = useRef(myActor);
+  myActorRef.current = myActor;
+
+  const homePollBusyRef = useRef(false);
+  const projPollBusyRef = useRef(false);
+  const warnedDirtyMtimeRef = useRef<Map<string, string>>(new Map());
+
+  const seenHistoryKeysRef = useRef<Set<string> | null>(null);
+  const seenMemberKeysRef = useRef<Set<string> | null>(null);
+  const seenProjectPathsRef = useRef<Set<string> | null>(null);
+  const seenCommitOidsRef = useRef<Set<string> | null>(null);
+  const seenIssueIdsRef = useRef<Set<number> | null>(null);
+  const seenBackupNamesRef = useRef<Set<string> | null>(null);
+  const prevProjPathRef = useRef<string | null>(null);
+
+  const sigRef = useRef<Record<string, string>>({});
+  const setIfChanged = <T,>(key: string, next: T, setter: (v: T) => void): boolean => {
+    const sig = JSON.stringify(next);
+    if (sigRef.current[key] === sig) return false;
+    sigRef.current[key] = sig;
+    setter(next);
+    return true;
+  };
+
+  const formatTs = (raw: string) => raw.replace("T", " ").replace("Z", "").replace(/\.\d+$/, "");
+  const historyKey = (h: SshActivityEntry) => `${h.ts}|${h.actor}|${h.action}|${h.project || ""}|${h.target}`;
+  const historyActionMeta = (action: string) => {
+    if (action === "delete") return { color: "#f87171", badge: "− xóa" };
+    if (action === "add" || action === "mkdir" || action === "copy") return { color: "#4ade80", badge: "+ thêm" };
+    if (action === "save") return { color: "#60a5fa", badge: "~ sửa" };
+    if (action === "mcp-cmd") return { color: "#c084fc", badge: "$ cmd" };
+    if (action === "mcp-read") return { color: "#d8b4fe", badge: "◉ đọc" };
+    if (action === "mcp-list" || action === "mcp-projects") return { color: "#c084fc", badge: "≡ list" };
+    if (action === "mcp-error") return { color: "#f87171", badge: "! lỗi" };
+    if (action.startsWith("restore")) return { color: "#fb923c", badge: action };
+    return { color: "#60a5fa", badge: action };
+  };
+
   const activeTab = useMemo(
     () => tabs.find((t) => t.path === activePath) ?? null,
     [tabs, activePath]
@@ -295,33 +352,113 @@ export function SshWorkspaceView({
     [presence, activeTab, myActor]
   );
 
-  const refreshAll = async (proj: SshProjectEntry) => {
-    setLoading(true);
+  const refreshAll = async (proj: SshProjectEntry, opts?: { silent?: boolean }) => {
+    const silent = Boolean(opts?.silent);
+    if (silent && projPollBusyRef.current) return;
+    if (silent) projPollBusyRef.current = true;
+    else setLoading(true);
     try {
       const [fileList, stList, bkList, rcList, brInfo, tgList, shList, issList, rl] = await Promise.all([
         bridge.sshListFiles(profile, proj.path),
         bridge.sshGitStatus(profile, proj.path).catch(() => []),
         bridge.sshBackupList(profile, proj.path).catch(() => []),
-        bridge.sshGitHistoryRich(profile, proj.path, 60).catch(() => []),
+        fileHistoryFilterRef.current
+          ? bridge.sshGitFileHistory(profile, proj.path, fileHistoryFilterRef.current).catch(() => [])
+          : bridge.sshGitHistoryRich(profile, proj.path, 60).catch(() => []),
         bridge.sshGitBranches(profile, proj.path).catch(() => ({ current: "", branches: [] })),
         bridge.sshGitTagsList(profile, proj.path).catch(() => []),
         bridge.sshGitStashList(profile, proj.path).catch(() => []),
         bridge.sshIssuesList(profile, proj.path).catch(() => []),
         bridge.sshRulesGet(profile, proj.path).catch(() => ({ locked_paths: [], webhook_url: "", webhook_enabled: false })),
       ]);
-      setFiles(fileList);
-      setStatusFiles(stList);
-      setBackups(bkList);
-      setRichCommits(rcList);
-      setBranchesInfo(brInfo);
-      setTags(tgList);
-      setStashes(shList);
-      setIssues(issList);
-      setRules(rl);
+      // Ignore stale responses if user switched away from this project
+      if (selectedProjectRef.current?.path !== proj.path) return;
+
+      const isNewProjectSeed = prevProjPathRef.current !== proj.path;
+      if (isNewProjectSeed) {
+        prevProjPathRef.current = proj.path;
+        seenCommitOidsRef.current = new Set(rcList.map((c) => c.oid));
+        seenIssueIdsRef.current = new Set(issList.map((i) => i.id));
+        seenBackupNamesRef.current = new Set(bkList.map((b) => b.name));
+      } else {
+        if (!fileHistoryFilterRef.current && seenCommitOidsRef.current) {
+          const freshCommits = rcList.filter((c) => !seenCommitOidsRef.current!.has(c.oid));
+          for (const c of freshCommits.slice(0, 2)) {
+            const isMcp = c.author.toLowerCase().includes("mcp");
+            if (isMcp || c.author !== myActorRef.current) {
+              showToastRef.current(
+                `${isMcp ? "MCP commit" : "Commit mới"}: ${c.author} · ${c.subject}`,
+                isMcp ? "mcp" : "info",
+                () => {
+                  setSideMode("activity");
+                  void openCommitDetail(c.oid);
+                }
+              );
+            }
+          }
+          rcList.forEach((c) => seenCommitOidsRef.current!.add(c.oid));
+        }
+        if (seenIssueIdsRef.current) {
+          const freshIssues = issList.filter((i) => !seenIssueIdsRef.current!.has(i.id));
+          for (const iss of freshIssues.slice(0, 2)) {
+            if (iss.author !== myActorRef.current) {
+              showToastRef.current(`Task mới #${iss.id}: ${iss.title}`, "info", () => setSideMode("issues"));
+            }
+          }
+          issList.forEach((i) => seenIssueIdsRef.current!.add(i.id));
+        }
+        if (seenBackupNamesRef.current) {
+          const freshBks = bkList.filter((b) => !seenBackupNamesRef.current!.has(b.name));
+          if (freshBks.length > 0 && silent) {
+            showToastRef.current(`Backup mới: ${freshBks[0].name}`, "success", () => setSideMode("backups"));
+          }
+          bkList.forEach((b) => seenBackupNamesRef.current!.add(b.name));
+        }
+      }
+
+      setIfChanged(`files:${proj.path}`, fileList, setFiles);
+      setIfChanged(`status:${proj.path}`, stList, setStatusFiles);
+      setIfChanged(`backups:${proj.path}`, bkList, setBackups);
+      setIfChanged(`commits:${proj.path}:${fileHistoryFilterRef.current || ""}`, rcList, setRichCommits);
+      setIfChanged(`branches:${proj.path}`, brInfo, setBranchesInfo);
+      setIfChanged(`tags:${proj.path}`, tgList, setTags);
+      setIfChanged(`stashes:${proj.path}`, shList, setStashes);
+      setIfChanged(`issues:${proj.path}`, issList, setIssues);
+      setIfChanged(`rules:${proj.path}`, rl, setRules);
+
+      // Auto-reload active open file if remote mtime changed
+      const ap = activePathRef.current;
+      const curTab = ap ? tabsRef.current.find((t) => t.path === ap) : null;
+      if (silent && ap && curTab) {
+        try {
+          const remote = await bridge.sshReadFileWithMtime(profile, proj.path, ap);
+          if (selectedProjectRef.current?.path !== proj.path) return;
+          if (remote.mtime && curTab.mtime && remote.mtime !== curTab.mtime) {
+            if (curTab.content === curTab.saved) {
+              setTabs((prev) =>
+                prev.map((t) =>
+                  t.path === ap && t.content === t.saved
+                    ? { ...t, content: remote.content, saved: remote.content, mtime: remote.mtime }
+                    : t
+                )
+              );
+              warnedDirtyMtimeRef.current.delete(ap);
+              showToastRef.current(`Tự cập nhật ${ap.split("/").pop() || ap} từ VPS`, "info");
+            } else if (warnedDirtyMtimeRef.current.get(ap) !== remote.mtime) {
+              warnedDirtyMtimeRef.current.set(ap, remote.mtime);
+              showToastRef.current(
+                `${ap.split("/").pop() || ap} đã đổi trên VPS (đang có bản sửa chưa lưu)`,
+                "warn"
+              );
+            }
+          }
+        } catch {}
+      }
     } catch (err) {
-      showToast(`Lỗi đọc VPS: ${String(err)}`);
+      if (!silent) showToast(`Lỗi đọc VPS: ${String(err)}`, "warn");
     } finally {
-      setLoading(false);
+      if (silent) projPollBusyRef.current = false;
+      else setLoading(false);
     }
   };
 
@@ -352,18 +489,22 @@ export function SshWorkspaceView({
     await refreshAll(proj);
   };
 
-  const openFile = async (relPath: string) => {
-    if (!selectedProject) return;
+  const openFile = async (relPath: string, projOverride?: SshProjectEntry) => {
+    const proj = projOverride || selectedProject;
+    if (!proj) return;
     setDiffView(null);
-    const existing = tabs.find((t) => t.path === relPath);
+    const existing = projOverride ? undefined : tabs.find((t) => t.path === relPath);
     if (existing) {
       setActivePath(relPath);
       return;
     }
     setLoading(true);
     try {
-      const res = await bridge.sshReadFileWithMtime(profile, selectedProject.path, relPath);
-      setTabs((prev) => [...prev, { path: relPath, content: res.content, saved: res.content, mtime: res.mtime }]);
+      const res = await bridge.sshReadFileWithMtime(profile, proj.path, relPath);
+      setTabs((prev) => {
+        const filtered = prev.filter((t) => t.path !== relPath);
+        return [...filtered, { path: relPath, content: res.content, saved: res.content, mtime: res.mtime }];
+      });
       setActivePath(relPath);
     } catch (err) {
       showToast(`Không mở được tệp: ${String(err)}`);
@@ -911,7 +1052,24 @@ export function SshWorkspaceView({
     }
   };
 
-  // Presence heartbeat every 18s
+  // Toast whenever a new project appears on VPS
+  useEffect(() => {
+    if (!seenProjectPathsRef.current) {
+      if (projects.length > 0) {
+        seenProjectPathsRef.current = new Set(projects.map((p) => p.path));
+      }
+      return;
+    }
+    const fresh = projects.filter((p) => !seenProjectPathsRef.current!.has(p.path));
+    if (fresh.length > 0) {
+      for (const p of fresh.slice(0, 2)) {
+        showToastRef.current(`Project mới trên VPS: ${p.name}`, "success", () => void openProject(p));
+      }
+      projects.forEach((p) => seenProjectPathsRef.current!.add(p.path));
+    }
+  }, [projects]);
+
+  // Smooth presence heartbeat every 10s
   useEffect(() => {
     if (!selectedProject) return;
     let alive = true;
@@ -919,12 +1077,12 @@ export function SshWorkspaceView({
       bridge
         .sshPresencePing(profile, selectedProject.path, activePath)
         .then((list) => {
-          if (alive) setPresence(list);
+          if (alive) setIfChanged(`presence:${selectedProject.path}`, list, setPresence);
         })
         .catch(() => {});
     };
     ping();
-    const timer = window.setInterval(ping, 18000);
+    const timer = window.setInterval(ping, 10000);
     return () => {
       alive = false;
       window.clearInterval(timer);
@@ -1160,27 +1318,110 @@ export function SshWorkspaceView({
   const refreshProcesses = async () => {
     try {
       const list = await bridge.sshListProcesses(profile);
-      setProcesses(list);
+      setIfChanged("processes", list, setProcesses);
     } catch {}
   };
 
   const refreshMembers = async () => {
     try {
       const list = await bridge.sshListMemberLogins(profile);
-      setMemberLogins(list);
+      if (!seenMemberKeysRef.current) {
+        seenMemberKeysRef.current = new Set(list.map((m) => `${m.ts}|${m.actor}|${m.ssh_user}`));
+      } else {
+        const fresh = list.filter((m) => !seenMemberKeysRef.current!.has(`${m.ts}|${m.actor}|${m.ssh_user}`));
+        for (const m of fresh.slice(0, 2)) {
+          if (m.actor !== myActorRef.current) {
+            showToastRef.current(`Thành viên: ${m.actor} vừa vào VPS`, "info", () => {
+              setSelectedProject(null);
+              setHomeTab("members");
+            });
+          }
+        }
+        list.forEach((m) => seenMemberKeysRef.current!.add(`${m.ts}|${m.actor}|${m.ssh_user}`));
+      }
+      setIfChanged("members", list, setMemberLogins);
     } catch {}
   };
 
   const refreshHistory = async () => {
     try {
-      const paths = projects.map((p) => p.path);
+      const paths = projectsRef.current.map((p) => p.path);
       const list = await bridge.sshHistoryAll(profile, paths);
-      setHistoryAll(list);
+      if (!seenHistoryKeysRef.current) {
+        seenHistoryKeysRef.current = new Set(list.map(historyKey));
+      } else {
+        const fresh = list.filter((h) => !seenHistoryKeysRef.current!.has(historyKey(h)));
+        for (const h of fresh.slice(0, 3)) {
+          const mcp = isMcpEntry(h);
+          if (mcp || h.actor !== myActorRef.current) {
+            const meta = historyActionMeta(h.action);
+            const tag = h.project ? ` [${h.project}]` : "";
+            showToastRef.current(
+              `${mcp ? "MCP" : h.actor} · ${meta.badge} ${h.target}${tag}`,
+              mcp ? (h.action === "mcp-error" ? "warn" : "mcp") : h.action === "delete" ? "warn" : "info",
+              () => void openHistoryEntry(h)
+            );
+          }
+        }
+        list.forEach((h) => seenHistoryKeysRef.current!.add(historyKey(h)));
+      }
+      setIfChanged("history", list, setHistoryAll);
     } catch {}
+  };
+
+  const isMcpEntry = (h: SshActivityEntry) =>
+    h.source === "mcp" || h.action.startsWith("mcp") || h.actor.toLowerCase().includes("mcp");
+
+  const findProjectForHistory = (h: SshActivityEntry) =>
+    projects.find((p) => p.name === h.project || p.path === h.project || p.path.endsWith(`/${h.project}`));
+
+  const extractHistoryOid = (h: SshActivityEntry): string => {
+    if (h.commit_oid && /^[0-9a-f]{7,40}$/i.test(h.commit_oid.trim())) {
+      return h.commit_oid.trim();
+    }
+    if (h.action === "commit" || h.action === "revert") {
+      const m = h.target.trim().match(/^([0-9a-f]{7,40})\b/i);
+      if (m) return m[1];
+    }
+    return "";
+  };
+
+  const openHistoryEntry = async (h: SshActivityEntry) => {
+    setSelectedHistory(h);
+    setHistoryCommitDetail(null);
+    setHistoryFileDiff(null);
+    const proj = findProjectForHistory(h);
+    const oid = extractHistoryOid(h);
+    if (proj && oid && proj.is_git) {
+      setHistoryDetailLoading(true);
+      try {
+        const d = await bridge.sshGitCommitDetail(profile, proj.path, oid);
+        setHistoryCommitDetail(d);
+      } catch {
+        setHistoryCommitDetail(null);
+      } finally {
+        setHistoryDetailLoading(false);
+      }
+      return;
+    }
+    if (proj && (h.action === "save" || h.action === "add") && !h.detail && proj.is_git && h.target && h.target !== "git init") {
+      setHistoryDetailLoading(true);
+      try {
+        const diff = await bridge.sshGitDiff(profile, proj.path, h.target);
+        if (diff.trim()) setHistoryFileDiff(diff);
+      } catch {
+        setHistoryFileDiff(null);
+      } finally {
+        setHistoryDetailLoading(false);
+      }
+    }
   };
 
   const filteredHistory = useMemo(() => {
     if (historyFilter === "all") return historyAll;
+    if (historyFilter === "mcp") {
+      return historyAll.filter((h) => isMcpEntry(h));
+    }
     if (historyFilter === "add") {
       return historyAll.filter((h) => h.action === "add" || h.action === "mkdir" || h.action === "copy");
     }
@@ -1233,15 +1474,197 @@ export function SshWorkspaceView({
     }
   };
 
+  // Smooth global auto-reload: Home (3.5s) + Projects (8s) + Active Project IDE (4s) + focus/visibility
   useEffect(() => {
-    if (!selectedProject) {
-      void refreshProcesses();
-      void refreshMembers();
-      void refreshHistory();
-      const t = window.setInterval(() => void refreshProcesses(), 6000);
-      return () => window.clearInterval(t);
-    }
-  }, [selectedProject, profile]);
+    void refreshProcesses();
+    void refreshMembers();
+    void refreshHistory();
+
+    let projTicks = 0;
+    const tick = () => {
+      if (document.visibilityState === "hidden") return;
+      const curProj = selectedProjectRef.current;
+      projTicks += 1;
+      if (!curProj) {
+        if (homePollBusyRef.current) return;
+        homePollBusyRef.current = true;
+        const tasks: Promise<unknown>[] = [refreshHistory(), refreshMembers(), refreshProcesses()];
+        if (projTicks % 2 === 0) {
+          tasks.push(onRefreshProjectsRef.current(true));
+        }
+        void Promise.all(tasks).finally(() => {
+          homePollBusyRef.current = false;
+        });
+      } else {
+        void refreshAll(curProj, { silent: true });
+        void refreshHistory();
+        if (projTicks % 3 === 0) {
+          void refreshMembers();
+          void onRefreshProjectsRef.current(true);
+        }
+      }
+    };
+
+    const timer = window.setInterval(tick, 3500);
+    const onFocus = () => tick();
+    const onVis = () => {
+      if (document.visibilityState === "visible") tick();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [profile]);
+
+  const historyModalNode = selectedHistory ? (() => {
+    const histProj = findProjectForHistory(selectedHistory);
+    const isMcp = isMcpEntry(selectedHistory);
+    const canOpenFile = Boolean(
+      histProj &&
+      (selectedHistory.action === "save" || selectedHistory.action === "add") &&
+      selectedHistory.target &&
+      selectedHistory.target !== "git init"
+    );
+    const oid = extractHistoryOid(selectedHistory);
+    return (
+      <div class="ide-modal-backdrop" onClick={() => setSelectedHistory(null)}>
+        <div
+          class="ide-modal"
+          style={{ width: "min(860px, 94vw)", maxHeight: "86vh", display: "flex", flexDirection: "column", gap: "10px" }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <strong>{historyActionMeta(selectedHistory.action).badge}</strong>
+                {isMcp && (
+                  <span
+                    class="mono"
+                    style={{ fontSize: "10px", fontWeight: 700, color: "#e9d5ff", background: "#581c87", padding: "1px 6px", borderRadius: "4px" }}
+                  >
+                    MCP
+                  </span>
+                )}
+                <span class="mono" style={{ fontSize: "11.5px", color: isMcp ? "#c084fc" : "#60a5fa", fontWeight: 600 }}>
+                  {selectedHistory.actor}
+                </span>
+                {selectedHistory.project && (
+                  <span class="mono" style={{ fontSize: "11.5px", color: "#a1a1aa" }}>[{selectedHistory.project}]</span>
+                )}
+                {oid && (
+                  <span class="mono" style={{ fontSize: "11px", color: "#71717a" }}>#{oid.slice(0, 7)}</span>
+                )}
+              </div>
+              <div class="mono" style={{ fontSize: "11px", color: "#71717a" }}>
+                {formatTs(selectedHistory.ts)}
+              </div>
+            </div>
+            <button class="ide-icon-btn" onClick={() => setSelectedHistory(null)}>×</button>
+          </div>
+
+          <div
+            class="mono"
+            style={{
+              background: "#0f0f11",
+              border: "1px solid #27272a",
+              borderRadius: "4px",
+              padding: "8px 10px",
+              fontSize: "12px",
+              color: "#e4e4e7",
+              wordBreak: "break-word",
+            }}
+          >
+            {selectedHistory.target}
+          </div>
+
+          <div style={{ flex: 1, minHeight: "120px", maxHeight: "55vh", overflow: "auto", background: "#0f0f11", border: "1px solid #27272a", borderRadius: "4px", padding: "8px 0" }}>
+            {historyDetailLoading ? (
+              <div class="mono" style={{ padding: "8px 12px", fontSize: "12px", color: "#a1a1aa" }}>Đang tải chi tiết...</div>
+            ) : historyCommitDetail ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                <div style={{ padding: "0 12px" }}>
+                  <div style={{ fontSize: "13px", fontWeight: 600, color: "#f4f4f5" }}>{historyCommitDetail.subject}</div>
+                  {historyCommitDetail.files.length > 0 && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "6px" }}>
+                      {historyCommitDetail.files.map((cf) => (
+                        <span
+                          key={`${cf.status}-${cf.path}`}
+                          class="mono"
+                          style={{ fontSize: "11px", background: "#18181b", border: "1px solid #27272a", borderRadius: "4px", padding: "2px 6px", color: "#d4d4d8" }}
+                        >
+                          <span style={{ color: cf.status.startsWith("A") ? "#4ade80" : cf.status.startsWith("D") ? "#f87171" : "#fbbf24", marginRight: "5px" }}>
+                            {cf.status}
+                          </span>
+                          {cf.path}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div class="mono" style={{ fontSize: "12px", lineHeight: "1.5" }}>
+                  {diffSplit ? renderSplitDiff(historyCommitDetail.diff) : renderUnifiedDiff(historyCommitDetail.diff)}
+                </div>
+              </div>
+            ) : selectedHistory.detail ? (
+              <pre class="mono" style={{ margin: 0, padding: "2px 12px", fontSize: "12px", lineHeight: "1.5", color: "#d4d4d8", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                {selectedHistory.detail}
+              </pre>
+            ) : historyFileDiff ? (
+              <div class="mono" style={{ fontSize: "12px", lineHeight: "1.5" }}>
+                {renderUnifiedDiff(historyFileDiff)}
+              </div>
+            ) : (
+              <div class="mono" style={{ padding: "8px 12px", fontSize: "12px", color: "#71717a" }}>
+                Không có diff/log chi tiết cho mục này{histProj && !histProj.is_git ? " (project chưa bật Git tracking)." : "."}
+              </div>
+            )}
+          </div>
+
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <div>
+              {historyCommitDetail && (
+                <button class={`ide-icon-btn ${diffSplit ? "active" : ""}`} onClick={() => setDiffSplit((v) => !v)}>
+                  {diffSplit ? "1 cột" : "2 cột"}
+                </button>
+              )}
+            </div>
+            <div style={{ display: "flex", gap: "6px" }}>
+              {histProj && (
+                <button
+                  class="ide-icon-btn"
+                  onClick={() => {
+                    setSelectedHistory(null);
+                    void openProject(histProj);
+                  }}
+                >
+                  Mở project
+                </button>
+              )}
+              {canOpenFile && histProj && (
+                <button
+                  class="ide-icon-btn primary"
+                  onClick={() => {
+                    const f = selectedHistory.target;
+                    setSelectedHistory(null);
+                    void (async () => {
+                      await openProject(histProj);
+                      await openFile(f, histProj);
+                    })();
+                  }}
+                >
+                  Mở tệp
+                </button>
+              )}
+              <button class="ide-icon-btn" onClick={() => setSelectedHistory(null)}>Đóng</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  })() : null;
 
   if (!selectedProject) {
     return (
@@ -1273,9 +1696,13 @@ export function SshWorkspaceView({
               </button>
             </div>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+            <span class="live-pill" title="Tự động đồng bộ mỗi vài giây">
+              <span class="live-dot" />
+              Live
+            </span>
             <button class="ide-icon-btn" onClick={() => setShowMcpModal(true)}>MCP</button>
-            <button class="ide-icon-btn" onClick={() => { void onRefreshProjects(); void refreshProcesses(); void refreshMembers(); void refreshHistory(); }}>
+            <button class="ide-icon-btn" onClick={() => { void onRefreshProjects(false); void refreshProcesses(); void refreshMembers(); void refreshHistory(); }}>
               <IconSync size={12} /> Làm mới
             </button>
             <button class="ide-icon-btn" onClick={onDisconnect}>Đổi VPS</button>
@@ -1290,6 +1717,7 @@ export function SshWorkspaceView({
                   {(
                     [
                       ["all", "Tất cả"],
+                      ["mcp", "MCP"],
                       ["add", "Đã thêm"],
                       ["save", "Đã sửa"],
                       ["delete", "Đã xóa"],
@@ -1315,38 +1743,54 @@ export function SshWorkspaceView({
               ) : (
                 <div style={{ background: "#18181b", border: "1px solid #26262c", borderRadius: "8px", overflow: "hidden" }}>
                   {filteredHistory.map((h, idx) => {
-                    const isDel = h.action === "delete";
-                    const isAdd = h.action === "add" || h.action === "mkdir" || h.action === "copy";
-                    const color = isDel ? "#f87171" : isAdd ? "#4ade80" : h.action.startsWith("restore") ? "#fb923c" : "#60a5fa";
-                    const badge = isDel ? "− xóa" : isAdd ? "+ thêm" : h.action === "save" ? "~ sửa" : h.action;
+                    const isMcp = isMcpEntry(h);
+                    const { color, badge } = historyActionMeta(h.action);
                     return (
-                      <div
+                      <button
                         key={`${h.ts}-${idx}`}
-                        class="mono"
+                        class="mono ide-picker-row"
+                        onClick={() => void openHistoryEntry(h)}
                         style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
                           gap: "12px",
                           padding: "9px 14px",
                           borderBottom: "1px solid #222228",
+                          background: selectedHistory === h ? "#22222d" : undefined,
                           fontSize: "11.5px",
+                          cursor: "pointer",
                         }}
                       >
-                        <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0, flex: 1 }}>
-                          <span style={{ color, fontWeight: 600, minWidth: "60px" }}>{badge}</span>
-                          <span style={{ color: "#60a5fa", fontWeight: 600 }}>{h.actor}</span>
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flex: 1 }}>
+                          <span style={{ color, fontWeight: 600, minWidth: "58px" }}>{badge}</span>
+                          {isMcp && (
+                            <span
+                              style={{
+                                fontSize: "9.5px",
+                                fontWeight: 700,
+                                color: "#e9d5ff",
+                                background: "#581c87",
+                                padding: "1px 5px",
+                                borderRadius: "4px",
+                                letterSpacing: "0.03em",
+                              }}
+                            >
+                              MCP
+                            </span>
+                          )}
+                          <span style={{ color: isMcp ? "#c084fc" : "#60a5fa", fontWeight: 600, whiteSpace: "nowrap" }}>{h.actor}</span>
                           {h.project && (
-                            <span style={{ color: "#71717a" }}>[{h.project}]</span>
+                            <span style={{ color: "#71717a", whiteSpace: "nowrap" }}>[{h.project}]</span>
                           )}
                           <span style={{ color: "#e4e4e7", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={h.target}>
                             {h.target}
                           </span>
                         </div>
-                        <span style={{ color: "#71717a", whiteSpace: "nowrap" }}>
-                          {h.ts.replace("T", " ").replace("Z", "")}
-                        </span>
-                      </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexShrink: 0 }}>
+                          <span style={{ color: "#71717a", whiteSpace: "nowrap" }}>
+                            {formatTs(h.ts)}
+                          </span>
+                          <span style={{ color: "#52525b", fontSize: "11px" }}>›</span>
+                        </div>
+                      </button>
                     );
                   })}
                 </div>
@@ -1498,6 +1942,8 @@ export function SshWorkspaceView({
           )}
         </div>
 
+        {historyModalNode}
+
         {showMcpModal && (
           <div class="ide-modal-backdrop" onClick={() => setShowMcpModal(false)}>
             <div class="ide-modal" onClick={(e) => e.stopPropagation()}>
@@ -1551,6 +1997,10 @@ export function SshWorkspaceView({
         </div>
 
         <div class="ide-topbar-actions">
+          <span class="live-pill" title="Tự động đồng bộ & tải lại tệp mới">
+            <span class="live-dot" />
+            Live
+          </span>
           {branchesInfo.current && (
             <button
               class="ide-icon-btn mono"
@@ -2019,7 +2469,12 @@ export function SshWorkspaceView({
                           {c.subject}
                         </div>
                         <div class="mono" style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px", gap: "6px" }}>
-                          <span style={{ color: "#60a5fa", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", color: c.author.toLowerCase().includes("mcp") ? "#c084fc" : "#60a5fa", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {c.author.toLowerCase().includes("mcp") && (
+                              <span style={{ fontSize: "9px", fontWeight: 700, color: "#e9d5ff", background: "#581c87", padding: "0 4px", borderRadius: "3px" }}>
+                                MCP
+                              </span>
+                            )}
                             {c.author}
                           </span>
                           <span style={{ color: "#71717a", whiteSpace: "nowrap" }}>{c.short_oid}</span>
@@ -2529,6 +2984,8 @@ export function SshWorkspaceView({
           </div>
         </div>
       )}
+
+      {historyModalNode}
 
       {showMcpModal && (
         <div class="ide-modal-backdrop" onClick={() => setShowMcpModal(false)}>
