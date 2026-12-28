@@ -353,11 +353,17 @@ pub fn open_secret_store(
     }
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
-        return Ok(Box::new(NativeKeyringStore));
+        let _ = (&vault_path, fallback_passphrase);
+        Ok(Box::new(NativeKeyringStore))
     }
-    match fallback_passphrase {
-        Some(pass) if !pass.is_empty() => Ok(Box::new(EncryptedFileSecretStore::new(vault_path, pass)?)),
-        _ => Err(PlatformError::PassphraseRequired),
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        match fallback_passphrase {
+            Some(pass) if !pass.is_empty() => {
+                Ok(Box::new(EncryptedFileSecretStore::new(vault_path, pass)?))
+            }
+            _ => Err(PlatformError::PassphraseRequired),
+        }
     }
 }
 
@@ -486,7 +492,7 @@ pub fn open_folder(path: &Path) -> Result<(), PlatformError> {
             .arg(path)
             .spawn()
             .map_err(|e| PlatformError::OpenFolder(e.to_string()))?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(target_os = "macos")]
     {
@@ -494,7 +500,7 @@ pub fn open_folder(path: &Path) -> Result<(), PlatformError> {
             .arg(path)
             .spawn()
             .map_err(|e| PlatformError::OpenFolder(e.to_string()))?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(target_os = "linux")]
     {
@@ -534,9 +540,10 @@ pub fn pick_folder(title: &str) -> Result<Option<PathBuf>, PlatformError> {
             .map_err(|e| PlatformError::OpenFolder(e.to_string()))?;
         let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if text.is_empty() {
-            return Ok(None);
+            Ok(None)
+        } else {
+            Ok(Some(PathBuf::from(text)))
         }
-        return Ok(Some(PathBuf::from(text)));
     }
     #[cfg(target_os = "macos")]
     {
@@ -553,9 +560,10 @@ pub fn pick_folder(title: &str) -> Result<Option<PathBuf>, PlatformError> {
         }
         let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if text.is_empty() {
-            return Ok(None);
+            Ok(None)
+        } else {
+            Ok(Some(PathBuf::from(text)))
         }
-        return Ok(Some(PathBuf::from(text)));
     }
     #[cfg(target_os = "linux")]
     {
