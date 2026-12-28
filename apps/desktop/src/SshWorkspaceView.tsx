@@ -384,7 +384,7 @@ export function SshWorkspaceView({
         if (!fileHistoryFilterRef.current && seenCommitOidsRef.current) {
           const freshCommits = rcList.filter((c) => !seenCommitOidsRef.current!.has(c.oid));
           for (const c of freshCommits.slice(0, 2)) {
-            const isMcp = c.author.toLowerCase().includes("mcp");
+            const isMcp = c.subject.startsWith("[MCP]") || c.author.toLowerCase().includes("mcp");
             if (isMcp || c.author !== myActorRef.current) {
               showToastRef.current(
                 `${isMcp ? "MCP commit" : "Commit mới"}: ${c.author} · ${c.subject}`,
@@ -2469,8 +2469,8 @@ export function SshWorkspaceView({
                           {c.subject}
                         </div>
                         <div class="mono" style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px", gap: "6px" }}>
-                          <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", color: c.author.toLowerCase().includes("mcp") ? "#c084fc" : "#60a5fa", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {c.author.toLowerCase().includes("mcp") && (
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", color: c.subject.startsWith("[MCP]") || c.author.toLowerCase().includes("mcp") ? "#c084fc" : "#60a5fa", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {(c.subject.startsWith("[MCP]") || c.author.toLowerCase().includes("mcp")) && (
                               <span style={{ fontSize: "9px", fontWeight: 700, color: "#e9d5ff", background: "#581c87", padding: "0 4px", borderRadius: "3px" }}>
                                 MCP
                               </span>

@@ -612,7 +612,7 @@ pub fn ssh_write_file_with_source(
     run_ssh_stdin(profile, &script, content.as_bytes())?;
     let action = if existed { "save" } else { "add" };
     let msg = if source == "mcp" {
-        format!("[MCP] {action}: {norm}")
+        format!("[MCP] {action}: {norm} ({})", actor_name(profile))
     } else {
         format!("{action}: {norm}")
     };
@@ -620,7 +620,11 @@ pub fn ssh_write_file_with_source(
     let lines = content.lines().count();
     let bytes = content.len();
     let detail = if source == "mcp" {
-        format!("MCP {} tệp `{norm}` ({lines} dòng, {bytes} bytes)", if existed { "cập nhật" } else { "tạo mới" })
+        format!(
+            "AI: {}\nThao tác: {} tệp `{norm}` ({lines} dòng, {bytes} bytes)",
+            actor_name(profile),
+            if existed { "cập nhật" } else { "tạo mới" }
+        )
     } else {
         String::new()
     };

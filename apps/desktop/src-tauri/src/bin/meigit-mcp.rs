@@ -116,18 +116,125 @@ fn tool_definitions() -> Value {
     ])
 }
 
-fn call_tool(name: &str, args: &Value) -> Result<String, String> {
+#[derive(Debug, Clone, Default)]
+struct McpClientIdentity {
+    raw_name: String,
+    version: String,
+}
+
+fn friendly_ai_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "MCP Client".to_string();
+    }
+    let low = trimmed.to_lowercase();
+    if low.contains("antigravity") {
+        "Antigravity".to_string()
+    } else if low.contains("claude-code") || low.contains("claude code") {
+        "Claude Code".to_string()
+    } else if low.contains("claude") {
+        "Claude".to_string()
+    } else if low.contains("cursor") {
+        "Cursor".to_string()
+    } else if low.contains("windsurf") || low.contains("codeium") {
+        "Windsurf".to_string()
+    } else if low.contains("cline") {
+        "Cline".to_string()
+    } else if low.contains("roo") {
+        "Roo Code".to_string()
+    } else if low.contains("codex") {
+        "Codex".to_string()
+    } else if low.contains("gemini") {
+        "Gemini".to_string()
+    } else if low.contains("copilot") {
+        "GitHub Copilot".to_string()
+    } else if low.contains("vscode") || low.contains("visual studio code") {
+        "VS Code".to_string()
+    } else if low.contains("zed") {
+        "Zed".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn local_hostname() -> String {
+    std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default()
+}
+
+fn resolve_actor_and_meta(
+    profile: &ssh_workspace::SshProfile,
+    client: &McpClientIdentity,
+) -> (String, String) {
+    let ai_label = std::env::var("MEIGIT_MCP_CLIENT")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| friendly_ai_name(&client.raw_name));
+
+    let owner = std::env::var("MEIGIT_MCP_OWNER")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            profile
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        })
+        .or_else(|| {
+            std::env::var("USER")
+                .or_else(|_| std::env::var("USERNAME"))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| profile.user.trim().to_string());
+
+    let actor = if owner.is_empty() {
+        ai_label.clone()
+    } else {
+        format!("{ai_label} · {owner}")
+    };
+
+    let host = local_hostname();
+    let client_raw = if client.raw_name.trim().is_empty() {
+        ai_label
+    } else if client.version.trim().is_empty() {
+        client.raw_name.trim().to_string()
+    } else {
+        format!("{} {}", client.raw_name.trim(), client.version.trim())
+    };
+    let meta = if host.is_empty() {
+        format!("AI: {client_raw} | Của: {owner}")
+    } else {
+        format!("AI: {client_raw} | Của: {owner} | Máy: {host}")
+    };
+    (actor, meta)
+}
+
+fn call_tool(name: &str, args: &Value, client: &McpClientIdentity) -> Result<String, String> {
     let mut profile = load_profile()?;
-    profile.display_name = Some("AI (via MCP)".to_string());
+    let (actor, meta) = resolve_actor_and_meta(&profile, client);
+    profile.display_name = Some(actor);
+    let with_meta = |body: String| format!("{meta}\n\n{body}");
     match name {
         "vps_list_projects" => match ssh_workspace::ssh_list_projects(&profile) {
             Ok(list) => {
                 let names: Vec<String> = list.iter().map(|p| p.name.clone()).collect();
-                let detail = format!(
-                    "MCP liệt kê {} thư mục dự án:\n{}",
+                let detail = with_meta(format!(
+                    "Liệt kê {} thư mục dự án:\n{}",
                     list.len(),
                     names.join("\n")
-                );
+                ));
                 let _ = ssh_workspace::append_global_mcp_activity(
                     &profile,
                     "mcp-projects",
@@ -141,7 +248,7 @@ fn call_tool(name: &str, args: &Value) -> Result<String, String> {
                     &profile,
                     "mcp-error",
                     "list_projects",
-                    &format!("Lỗi vps_list_projects:\n{e}"),
+                    &with_meta(format!("Lỗi vps_list_projects:\n{e}")),
                 );
                 Err(e)
             }
@@ -159,11 +266,11 @@ fn call_tool(name: &str, args: &Value) -> Result<String, String> {
                     } else {
                         String::new()
                     };
-                    let detail = format!(
-                        "MCP liệt kê {} tệp trong {project_path}:\n{}{extra}",
+                    let detail = with_meta(format!(
+                        "Liệt kê {} tệp trong {project_path}:\n{}{extra}",
                         files.len(),
                         preview.join("\n")
-                    );
+                    ));
                     let _ = ssh_workspace::append_activity_full(
                         &profile,
                         project_path,
@@ -181,7 +288,7 @@ fn call_tool(name: &str, args: &Value) -> Result<String, String> {
                         project_path,
                         "mcp-error",
                         "list_files",
-                        &format!("Lỗi vps_list_files:\n{e}"),
+                        &with_meta(format!("Lỗi vps_list_files:\n{e}")),
                         "",
                         "mcp",
                     );
@@ -203,9 +310,9 @@ fn call_tool(name: &str, args: &Value) -> Result<String, String> {
                     let lines = content.lines().count();
                     let bytes = content.len();
                     let snippet = ssh_workspace::truncate_chars(&content, 800);
-                    let detail = format!(
-                        "MCP đọc `{rel_path}` ({lines} dòng, {bytes} bytes)\n\n--- preview ---\n{snippet}"
-                    );
+                    let detail = with_meta(format!(
+                        "Đọc `{rel_path}` ({lines} dòng, {bytes} bytes)\n\n--- preview ---\n{snippet}"
+                    ));
                     let _ = ssh_workspace::append_activity_full(
                         &profile,
                         project_path,
@@ -223,7 +330,7 @@ fn call_tool(name: &str, args: &Value) -> Result<String, String> {
                         project_path,
                         "mcp-error",
                         rel_path,
-                        &format!("Lỗi vps_read_file `{rel_path}`:\n{e}"),
+                        &with_meta(format!("Lỗi vps_read_file `{rel_path}`:\n{e}")),
                         "",
                         "mcp",
                     );
@@ -264,7 +371,7 @@ fn call_tool(name: &str, args: &Value) -> Result<String, String> {
                         project_path,
                         "mcp-error",
                         rel_path,
-                        &format!("Lỗi vps_write_file `{rel_path}`:\n{e}"),
+                        &with_meta(format!("Lỗi vps_write_file `{rel_path}`:\n{e}")),
                         "",
                         "mcp",
                     );
@@ -290,23 +397,23 @@ fn call_tool(name: &str, args: &Value) -> Result<String, String> {
                 .collect();
             match ssh_workspace::ssh_run_command(&profile, project_path, command) {
                 Ok(res) => {
-                    let mut detail = format!("$ {command}\nexit_code: {}\n", res.exit_code);
+                    let mut body = format!("$ {command}\nexit_code: {}\n", res.exit_code);
                     if !res.stdout.trim().is_empty() {
-                        detail.push_str("\n--- stdout ---\n");
-                        detail.push_str(&ssh_workspace::truncate_chars(res.stdout.trim_end(), 2400));
-                        detail.push('\n');
+                        body.push_str("\n--- stdout ---\n");
+                        body.push_str(&ssh_workspace::truncate_chars(res.stdout.trim_end(), 2400));
+                        body.push('\n');
                     }
                     if !res.stderr.trim().is_empty() {
-                        detail.push_str("\n--- stderr ---\n");
-                        detail.push_str(&ssh_workspace::truncate_chars(res.stderr.trim_end(), 1400));
-                        detail.push('\n');
+                        body.push_str("\n--- stderr ---\n");
+                        body.push_str(&ssh_workspace::truncate_chars(res.stderr.trim_end(), 1400));
+                        body.push('\n');
                     }
                     let _ = ssh_workspace::append_activity_full(
                         &profile,
                         project_path,
                         "mcp-cmd",
                         &cmd_one_line,
-                        &detail,
+                        &with_meta(body),
                         "",
                         "mcp",
                     );
@@ -318,7 +425,7 @@ fn call_tool(name: &str, args: &Value) -> Result<String, String> {
                         project_path,
                         "mcp-error",
                         &cmd_one_line,
-                        &format!("$ {command}\nLỗi SSH:\n{e}"),
+                        &with_meta(format!("$ {command}\nLỗi SSH:\n{e}")),
                         "",
                         "mcp",
                     );
@@ -341,6 +448,7 @@ fn main() {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
+    let mut client = McpClientIdentity::default();
 
     for line in stdin.lock().lines() {
         let Ok(raw) = line else { break };
@@ -361,20 +469,30 @@ fn main() {
         let id = id.unwrap();
 
         let response = match method {
-            "initialize" => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {
-                        "tools": {}
-                    },
-                    "serverInfo": {
-                        "name": "meigit-mcp",
-                        "version": "0.1.0"
+            "initialize" => {
+                if let Some(info) = req.get("params").and_then(|p| p.get("clientInfo")) {
+                    if let Some(n) = info.get("name").and_then(Value::as_str) {
+                        client.raw_name = n.trim().to_string();
+                    }
+                    if let Some(v) = info.get("version").and_then(Value::as_str) {
+                        client.version = v.trim().to_string();
                     }
                 }
-            }),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {
+                            "tools": {}
+                        },
+                        "serverInfo": {
+                            "name": "meigit-mcp",
+                            "version": "0.1.0"
+                        }
+                    }
+                })
+            }
             "ping" => json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -391,7 +509,7 @@ fn main() {
                 let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                match call_tool(name, &args) {
+                match call_tool(name, &args, &client) {
                     Ok(text) => json!({
                         "jsonrpc": "2.0",
                         "id": id,
