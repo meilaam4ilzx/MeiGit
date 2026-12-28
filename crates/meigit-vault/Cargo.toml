@@ -1,0 +1,20 @@
+[package]
+name = "meigit-vault"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+sha2.workspace = true
+hex.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+meigit-domain.workspace = true
+meigit-platform.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

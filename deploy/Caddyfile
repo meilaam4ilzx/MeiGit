@@ -1,0 +1,7 @@
+sync.example.com {
+    reverse_proxy meigit-server:8787
+}
+
+git.example.com {
+    reverse_proxy forgejo:3000
+}

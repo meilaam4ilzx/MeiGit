@@ -1,0 +1,29 @@
+[package]
+name = "meigit-desktop"
+default-run = "meigit-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "meigit_desktop_lib"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+base64.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+meigit-domain.workspace = true
+meigit-platform.workspace = true
+meigit-vault.workspace = true
+meigit-git.workspace = true
+meigit-ai.workspace = true
+meigit-sync.workspace = true

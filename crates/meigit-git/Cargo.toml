@@ -1,0 +1,13 @@
+[package]
+name = "meigit-git"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+meigit-domain.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

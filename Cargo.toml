@@ -1,0 +1,58 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/meigit-domain",
+    "crates/meigit-platform",
+    "crates/meigit-vault",
+    "crates/meigit-git",
+    "crates/meigit-ai",
+    "crates/meigit-sync",
+    "crates/meigit-hook",
+    "crates/meigit-server",
+    "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+rand_core = { version = "0.6", features = ["getrandom"] }
+unicode-normalization = "0.1"
+globset = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+ureq = { version = "2", default-features = false, features = ["json", "tls"] }
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+directories = "5"
+notify = { version = "6", default-features = false, features = ["macos_fsevent"] }
+tiny_http = "0.12"
+tempfile = "3"
+proptest = "1"
+
+meigit-domain = { path = "crates/meigit-domain" }
+meigit-platform = { path = "crates/meigit-platform" }
+meigit-vault = { path = "crates/meigit-vault" }
+meigit-git = { path = "crates/meigit-git" }
+meigit-ai = { path = "crates/meigit-ai" }
+meigit-sync = { path = "crates/meigit-sync" }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,57 @@
+services:
+  forgejo:
+    image: codeberg.org/forgejo/forgejo:9
+    container_name: meigit-forgejo
+    restart: unless-stopped
+    environment:
+      - USER_UID=1000
+      - USER_GID=1000
+      - FORGEJO__security__DISABLE_GIT_HOOKS=false
+    volumes:
+      - forgejo-data:/data
+      - ./hooks/meigit-hook:/usr/local/bin/meigit-hook:ro
+    networks:
+      - meigit-net
+
+  meigit-server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.server
+    container_name: meigit-server
+    restart: unless-stopped
+    environment:
+      - MEIGIT_BIND_ADDR=0.0.0.0:8787
+      - MEIGIT_STATE_PATH=/var/lib/meigit/state.json
+      - MEIGIT_PROJECT_ID=proj-alpha
+      - MEIGIT_PROJECT_NAME=Alpha Game Project
+      - MEIGIT_PUBLIC_URL=https://sync.example.com
+      - MEIGIT_GIT_REMOTE_URL=https://git.example.com/team/project.git
+      - GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID:-}
+      - MEIGIT_OWNER_GITHUB_LOGIN=${MEIGIT_OWNER_GITHUB_LOGIN:-}
+    volumes:
+      - meigit-state:/var/lib/meigit
+    networks:
+      - meigit-net
+
+  caddy:
+    image: caddy:2
+    container_name: meigit-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - meigit-net
+
+volumes:
+  forgejo-data:
+  meigit-state:
+  caddy-data:
+  caddy-config:
+
+networks:
+  meigit-net:

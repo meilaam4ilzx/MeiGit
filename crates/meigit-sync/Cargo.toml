@@ -1,0 +1,22 @@
+[package]
+name = "meigit-sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+ureq.workspace = true
+meigit-domain.workspace = true
+meigit-platform.workspace = true
+meigit-vault.workspace = true
+meigit-git.workspace = true
+meigit-ai.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
