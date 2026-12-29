@@ -599,9 +599,9 @@ export const bridge = {
     return tauriInvoke("get_ssh_profile");
   },
 
-  async sshConnectAndList(profile: SshProfile): Promise<SshProjectEntry[]> {
+  async sshConnectAndList(profile: SshProfile, recordLogin = true): Promise<SshProjectEntry[]> {
     if (!isTauriRuntime()) return [];
-    return tauriInvoke("ssh_connect_and_list", { profile });
+    return tauriInvoke("ssh_connect_and_list", { profile, recordLogin });
   },
 
   async logoutSsh(): Promise<void> {

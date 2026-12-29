@@ -410,7 +410,9 @@ fn get_ssh_profile(state: State<'_, AppState>) -> Option<SshProfile> {
 async fn ssh_connect_and_list(
     state: State<'_, AppState>,
     profile: SshProfile,
+    record_login: Option<bool>,
 ) -> Result<Vec<SshProjectEntry>, String> {
+    let should_record = record_login.unwrap_or(true);
     let mut p_clone = profile.clone();
     if p_clone.password.as_deref().unwrap_or("").is_empty() {
         if let Ok(store) = open_app_secret_store(&state.paths) {
@@ -423,21 +425,27 @@ async fn ssh_connect_and_list(
     }
     let p_run = p_clone.clone();
     let entries = tauri::async_runtime::spawn_blocking(move || {
-        ssh_workspace::ssh_list_projects(&p_run)
+        let list = ssh_workspace::ssh_list_projects(&p_run)?;
+        if should_record {
+            let _ = ssh_workspace::record_member_login(&p_run);
+        }
+        Ok::<_, String>(list)
     })
     .await
     .map_err(|e| e.to_string())??;
-    let _ = ssh_workspace::save_ssh_profile(&ssh_profile_path(&state.paths), &profile);
-    if profile.remember {
-        if let Some(ref pw) = p_clone.password {
-            if !pw.is_empty() {
-                if let Ok(store) = open_app_secret_store(&state.paths) {
-                    let _ = store.set("meigit", "ssh_password", pw);
+    if should_record {
+        let _ = ssh_workspace::save_ssh_profile(&ssh_profile_path(&state.paths), &profile);
+        if profile.remember {
+            if let Some(ref pw) = p_clone.password {
+                if !pw.is_empty() {
+                    if let Ok(store) = open_app_secret_store(&state.paths) {
+                        let _ = store.set("meigit", "ssh_password", pw);
+                    }
                 }
             }
+        } else if let Ok(store) = open_app_secret_store(&state.paths) {
+            let _ = store.delete("meigit", "ssh_password");
         }
-    } else if let Ok(store) = open_app_secret_store(&state.paths) {
-        let _ = store.delete("meigit", "ssh_password");
     }
     Ok(entries)
 }

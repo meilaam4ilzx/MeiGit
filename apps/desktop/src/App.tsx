@@ -168,7 +168,7 @@ export function App() {
           }}
           onRefreshProjects={async (silent = false) => {
             try {
-              const list = await bridge.sshConnectAndList(sshProfile);
+              const list = await bridge.sshConnectAndList(sshProfile, !silent);
               setSshProjects((prev) => {
                 const same =
                   prev.length === list.length &&

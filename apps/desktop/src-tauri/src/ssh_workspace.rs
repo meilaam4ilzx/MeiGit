@@ -513,7 +513,6 @@ pub fn ssh_list_projects(profile: &SshProfile) -> Result<Vec<SshProjectEntry>, S
             .then_with(|| b.is_git.cmp(&a.is_git))
             .then_with(|| a.name.cmp(&b.name))
     });
-    let _ = record_member_login(profile);
     Ok(entries)
 }
 
@@ -1418,18 +1417,33 @@ pub fn record_member_login(profile: &SshProfile) -> Result<(), String> {
 pub fn ssh_list_member_logins(profile: &SshProfile) -> Result<Vec<SshMemberLogin>, String> {
     let res = run_ssh(
         profile,
-        "if [ ! -f \"$HOME/.meigit-members.jsonl\" ]; then exit 0; fi; tail -n 50 \"$HOME/.meigit-members.jsonl\"",
+        "if [ ! -f \"$HOME/.meigit-members.jsonl\" ]; then exit 0; fi; tail -n 10000 \"$HOME/.meigit-members.jsonl\"",
     )?;
     if res.exit_code != 0 {
         return Err(res.stderr.trim().to_string());
     }
-    let mut out = Vec::new();
+    let mut parsed = Vec::new();
     for line in res.stdout.lines() {
         if let Ok(e) = serde_json::from_str::<SshMemberLogin>(line.trim()) {
+            parsed.push(e);
+        }
+    }
+    parsed.reverse();
+
+    // Collapse consecutive duplicate (actor, ssh_user) entries from older polling logs,
+    // and guarantee every unique member seen in the window is included.
+    let mut out: Vec<SshMemberLogin> = Vec::new();
+    let mut seen_members: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    let mut last_key: Option<(String, String)> = None;
+    for e in parsed {
+        let key = (e.actor.trim().to_string(), e.ssh_user.trim().to_string());
+        let is_new_member = seen_members.insert(key.clone());
+        let is_transition = last_key.as_ref() != Some(&key);
+        if (is_transition && out.len() < 80) || is_new_member {
+            last_key = Some(key);
             out.push(e);
         }
     }
-    out.reverse();
     Ok(out)
 }
 
