@@ -299,9 +299,10 @@ fn ensure_askpass_script() -> Result<std::path::PathBuf, String> {
     #[cfg(windows)]
     {
         let p = std::env::temp_dir().join("meigit-askpass.cmd");
-        let content = "@echo off\r\necho %MEIGIT_SSH_PASS%\r\n";
+        // Use PowerShell to print the env var verbatim so cmd.exe never strips ^, &, |, %, or !.
+        let content = "@echo off\r\npowershell.exe -NoProfile -NonInteractive -Command \"[Console]::Out.WriteLine($env:MEIGIT_SSH_PASS)\"\r\n";
         std::fs::write(&p, content).map_err(|e| format!("Không tạo được askpass script: {e}"))?;
-        return Ok(p);
+        Ok(p)
     }
     #[cfg(not(windows))]
     {
