@@ -309,11 +309,18 @@ export function SshWorkspaceView({
   const historyKey = (h: SshActivityEntry) => `${h.ts}|${h.actor}|${h.action}|${h.project || ""}|${h.target}`;
   const historyActionMeta = (action: string) => {
     if (action === "delete") return { color: "#f87171", badge: "− xóa" };
-    if (action === "add" || action === "mkdir" || action === "copy") return { color: "#4ade80", badge: "+ thêm" };
-    if (action === "save") return { color: "#60a5fa", badge: "~ sửa" };
+    if (action === "add" || action === "mkdir" || action === "copy" || action === "mcp-mkdir" || action === "mcp-copy") return { color: "#4ade80", badge: "+ thêm" };
+    if (action === "save" || action === "mcp-rename") return { color: "#60a5fa", badge: "~ sửa" };
     if (action === "mcp-cmd") return { color: "#c084fc", badge: "$ cmd" };
     if (action === "mcp-read") return { color: "#d8b4fe", badge: "◉ đọc" };
     if (action === "mcp-list" || action === "mcp-projects") return { color: "#c084fc", badge: "≡ list" };
+    if (action === "mcp-search") return { color: "#c084fc", badge: "⌕ tìm" };
+    if (action === "mcp-git") return { color: "#a78bfa", badge: "⎇ git" };
+    if (action === "mcp-backup") return { color: "#fb923c", badge: "◫ bk" };
+    if (action === "mcp-issue") return { color: "#38bdf8", badge: "# task" };
+    if (action === "mcp-proc" || action === "mcp-monitor") return { color: "#4ade80", badge: "● sys" };
+    if (action === "mcp-rules") return { color: "#fbbf24", badge: "⛨ rule" };
+    if (action === "mcp-env") return { color: "#fbbf24", badge: "⚿ env" };
     if (action === "mcp-error") return { color: "#f87171", badge: "! lỗi" };
     if (action.startsWith("restore")) return { color: "#fb923c", badge: action };
     return { color: "#60a5fa", badge: action };
